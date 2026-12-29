@@ -1,0 +1,107 @@
+{
+  "title": "acme-http: project review",
+  "lede": "origin/main `295ce821` · scope: library, tooling, docs · 9 reviewers + 6 validators · checked against 27 open issues",
+  "repo": "acme/acme-http",
+  "toc": true,
+  "verdict": {
+    "level": "fail",
+    "label": "Changes Required",
+    "text": "Two verified runtime defects affect users: `withCredentials: false` drops same-origin cookies, and Bun connection failures get no `ERR_NETWORK`, so `retry` never retries them."
+  },
+  "stats": [
+    { "value": 1, "label": "Critical", "tone": "crit" },
+    { "value": 2, "label": "High", "tone": "high" },
+    { "value": 1, "label": "Already tracked", "tone": "low" }
+  ],
+  "severities": { "Critical": "crit", "High": "high", "Medium": "med", "Low": "low", "Observation": "info" },
+  "promptFooter": "Add a regression test that fails before the fix and passes after it. `pnpm check` must pass.",
+  "sections": [
+    {
+      "type": "list",
+      "title": "Top fixes",
+      "ordered": true,
+      "items": [
+        "Map `withCredentials: false` to `credentials: \"same-origin\"` (`adapters/fetch.ts:370-373`).",
+        "Classify send-stage transport TypeErrors as `ERR_NETWORK` (`fetch-helpers.ts:184-207`)."
+      ]
+    },
+    {
+      "type": "findings",
+      "title": "Findings",
+      "defaultStatus": "untracked",
+      "items": [
+        {
+          "title": "`withCredentials: false` sends `credentials: \"omit\"`, so same-origin cookies are dropped",
+          "severity": "Critical",
+          "status": "new",
+          "tags": ["Bug", "Thermo"],
+          "where": ["packages/lib/src/lib/adapters/fetch.ts:370-373", "fetch.ts:697-698"],
+          "foundBy": "Bug, Thermo (Bug-1 + Thermo-9)",
+          "fields": {
+            "Problem": "Any config that sets `withCredentials: false` stops sending the session cookie on same-origin requests.",
+            "Evidence": "```ts\nconst normalizeCredentials = (wc: boolean | string): string => {\n  if (utils.isString(wc)) return wc as string;\n  return wc ? \"include\" : \"omit\";\n};\n```\nThe docs say the option has no effect on same-site requests.",
+            "Fix": "Map `false` to \"same-origin\". Only `true` means \"include\"."
+          },
+          "validator": "Reproduced with a stub `env.fetch`: undefined→same-origin, false→omit.",
+          "prompt": true
+        },
+        {
+          "title": "On Bun, transport failures are not classified as `ERR_NETWORK`",
+          "severity": "High",
+          "status": "partial",
+          "issues": [191],
+          "tags": ["Bug"],
+          "where": "packages/lib/src/lib/adapters/fetch-helpers.ts:184-207",
+          "gap": "#191 says no Bun test uses the real fetch. It does not name the classification defect.",
+          "fields": {
+            "Problem": "`retry` never retries a connection failure on Bun.",
+            "Fix": "- Classify any TypeError at the send stage as `ERR_NETWORK`.\n- Keep the runtime error as `cause`.\n- Add a real-fetch Bun test."
+          },
+          "prompt": true
+        },
+        {
+          "title": "Stale comments name an HTTP adapter that does not exist",
+          "severity": "Observation",
+          "status": "tracked",
+          "issues": [279],
+          "tags": ["Thermo"],
+          "where": ["fetch.ts:433"],
+          "fields": { "Fix": "See the issue." }
+        }
+      ]
+    },
+    {
+      "type": "findings",
+      "title": "Blockers: tests that cannot fail",
+      "open": true,
+      "filters": false,
+      "items": [
+        {
+          "id": "B1",
+          "title": "The SSRF regression test cannot fail",
+          "severity": "Blocker",
+          "status": "new",
+          "where": "unit/regression.test.ts:153-174",
+          "fields": {
+            "Problem": "Both assertions are inside the `try`, and the `catch` passes for the `AssertionError` too.",
+            "Escaping bug": "If `//host` resolves to the attacker origin, the test stays green.",
+            "Fix": "Remove the try/catch. Assert `res.data === \"good\"`."
+          }
+        }
+      ]
+    },
+    { "type": "crosscheck", "title": "Cross-check with open issues", "unmatched": "#283 Adopt mdcode-ts, #282 Add a landing README" },
+    {
+      "type": "table",
+      "title": "Verdict per area",
+      "columns": ["Area", "Verdict"],
+      "rows": [["Adapters (`unit/adapters`)", "Mostly good"], ["Browser", "**Risky**"]]
+    },
+    {
+      "type": "prose",
+      "title": "What was run",
+      "body": "- `vitest run --project unit`: 76 files, 1137 tests passed.\n- Browser headless: 339 tests passed.\n\nNot run: the smoke suites (they need a build)."
+    }
+  ],
+  "footer": ":surfer: AI-authored review."
+}

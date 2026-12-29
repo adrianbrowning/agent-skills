@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Implicit state machines: {{repo}}</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+</script>
+<style>
+  .seam { border-style: dashed; }
+  .deep { background: linear-gradient(135deg, #0f172a, #1e293b); color: #f8fafc; }
+  .leak { color: #dc2626; }
+  pre.mermaid { background: transparent; }
+  .diagram { min-height: 260px; }
+</style>
+</head>
+<body class="bg-stone-50 text-slate-900 font-sans">
+<main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+
+<header class="space-y-4">
+  <p class="text-xs uppercase tracking-wider text-slate-500">{{repo}} · {{branch}} · {{YYYY-MM-DD}}</p>
+  <h1 class="font-serif text-4xl">Implicit state machines</h1>
+  <p class="text-slate-600">Lifecycle encoded as loose flags, return values or free-text columns, where the states and legal transitions live in the reader's head instead of in one module.</p>
+  <div class="flex flex-wrap gap-4 text-xs uppercase tracking-wider text-slate-500">
+    <span class="flex items-center gap-2"><span class="inline-block w-4 h-4 border border-slate-400 bg-white"></span>module / state</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-slate-500"></span>seam</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-4 h-4 bg-red-100 border border-red-500"></span>illegal / lost state</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-4 h-4 deep"></span>deep module</span>
+  </div>
+  <!-- Compute from the finished cards: strong + worth + speculative = machines. -->
+  <div class="grid grid-cols-5 gap-3 text-center">
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif">{{machines}}</div><div class="text-xs uppercase tracking-wider text-slate-500">state machines</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif text-red-600">{{prod_bugs}}</div><div class="text-xs uppercase tracking-wider text-slate-500">confirmed prod bugs</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif text-emerald-700">{{strong}}</div><div class="text-xs uppercase tracking-wider text-slate-500">strong</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif text-amber-700">{{worth}}</div><div class="text-xs uppercase tracking-wider text-slate-500">worth exploring</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif">{{speculative}}</div><div class="text-xs uppercase tracking-wider text-slate-500">speculative</div></div>
+  </div>
+  <p class="text-xs text-slate-500">Scope: {{included paths}} except {{exclusions}}. Sources: {{scout scope}} by a read-only scout, {{own scope}} read by me. Evidence: ✔ = I read the lines myself; ◌ = scout finding, not re-checked. {{Nothing was run / what was run}}. {{ADR / GLOSSARY.md status}}.</p>
+</header>
+
+<section id="candidates" class="space-y-10">
+
+<!-- Example card 1: state diagram before/after. Badge colours: Strong emerald, Worth exploring amber, Speculative slate. -->
+<article id="c1" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">1. {{Change name}}</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2 py-0.5">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">{{dependency category}}</span>
+    <span class="rounded-full bg-red-100 text-red-700 text-xs px-2 py-0.5">prod bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>{{path:lines}}</li><li>{{path:lines}}</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: {{what is wrong, 5 words}}</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> Fetched
+  Fetched --> Unchanged: hash equal
+  Fetched --> Marked: marker written
+  Marked --> Stored: DB write OK
+  Marked --> Lost: DB write throws
+  Lost --> [*]: retry sees marker
+  classDef bad fill:#fee2e2,stroke:#dc2626
+  class Lost bad
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After: {{what changes, 5 words}}</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> Fetched
+  Fetched --> Unchanged: hash equal
+  Fetched --> Stored: DB write OK
+  Stored --> Marked: marker written
+  Fetched --> Failed: any error
+  Failed --> [*]: throw → retry → DLQ
+</pre></div>
+  </div>
+  <p><b>Problem:</b> {{one sentence: the illegal state and who sees it}}</p>
+  <p><b>Solution:</b> {{one sentence: the state field, union or guard, and where it lives}}</p>
+  <ul class="list-disc pl-6 text-sm">
+    <li>{{locality: …}}</li>
+    <li>{{≤6 words}}</li>
+    <li>{{tests: …}}</li>
+  </ul>
+  <p class="text-xs text-slate-500">UX: {{…}} · DX: {{…}} · AX: {{…}}</p>
+</article>
+
+<!-- Example card 2: flag boxes before, state diagram after. -->
+<article id="c2" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">2. {{Give the X one phase}}</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2 py-0.5">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">in-process</span>
+    <span class="rounded-full bg-red-100 text-red-700 text-xs px-2 py-0.5">prod bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>{{path:lines}}</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: {{N}} fields, no guard</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">{{field: type = default}}</div>
+        <div class="border border-slate-300 p-2">{{field: type = default}}</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">{{event sequence → illegal result}}</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">{{event sequence → illegal result}}</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> idle
+  idle --> running: start
+  running --> running: start (ignored + logged)
+  running --> ending: end / stop
+  ending --> ended: final write done
+  ended --> ended: stop() awaits same promise
+</pre></div>
+  </div>
+  <p><b>Problem:</b> {{…}}</p>
+  <p><b>Solution:</b> {{…}}</p>
+  <ul class="list-disc pl-6 text-sm"><li>{{…}}</li><li>{{…}}</li></ul>
+  <p class="text-xs text-slate-500">UX: {{…}} · DX: {{…}} · AX: {{…}}</p>
+</article>
+
+<!-- Example card 3: flowchart of copied writers before, deep module after. -->
+<article id="c3" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">3. {{Make "terminal" final in one place}}</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 text-xs px-2 py-0.5">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable</span>
+    <span class="rounded-full bg-amber-50 text-amber-700 text-xs px-2 py-0.5">risk ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>{{path:lines}}</li><li>{{schema path:line (status VarChar)}}</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: rule copied in {{N}} writers</p>
+<pre class="mermaid">
+flowchart TB
+  H[caller: skip if complete] --> P[writer A tx]
+  P -->|existing complete| U[final update: status = new]
+  P -->|else| R[rows → final update]
+  M[writer B: read, then write, no tx] --> DB[(status column)]
+  U --> DB
+  R --> DB
+  classDef bad stroke:#dc2626,stroke-width:2px,fill:#fee2e2
+  class U,M bad
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After: one {{name}} module</p>
+      <div class="deep rounded-lg p-4 space-y-2">
+        <p class="text-xs uppercase tracking-wider">{{name}} module</p>
+        <p class="text-sm">{{Status = a | b | c}}</p>
+        <div class="grid grid-cols-2 gap-2 text-xs opacity-70">
+          <div class="border border-slate-500 p-2">{{internal function}}</div>
+          <div class="border border-slate-500 p-2">{{guarded write}}</div>
+        </div>
+      </div>
+      <p class="text-xs text-slate-500 mt-3">{{who calls it; what readers keep doing}}</p></div>
+  </div>
+  <p><b>Problem:</b> {{…}}</p>
+  <p><b>Solution:</b> {{…}}</p>
+  <ul class="list-disc pl-6 text-sm"><li>{{…}}</li><li>{{delete tests that assert the illegal state}}</li></ul>
+  <p class="text-xs text-slate-500">UX: {{…}} · DX: {{…}} · AX: {{…}}</p>
+</article>
+
+<!-- Example card 4: sequence diagram for re-entrancy / double close. -->
+<article id="c4" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">4. {{One open → closing → closed lifecycle}}</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 text-xs px-2 py-0.5">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable</span>
+    <span class="rounded-full bg-amber-50 text-amber-700 text-xs px-2 py-0.5">likely bug ✔ code · ◌ effect</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>{{path:lines}}</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: two closers, one flag set late</p>
+<pre class="mermaid">
+sequenceDiagram
+  participant R as caller
+  participant DB as resource
+  participant H as exit / signal hook
+  R->>DB: close()
+  Note over R,DB: handle still points at closed resource
+  H->>H: flag false (set only inside async cb)
+  H->>DB: close() again → throws?
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> open
+  open --> closing: close(reason) once
+  closing --> closed: cleanup done
+  closing --> closing: later signals ignored
+  closed --> closed: close() no-op
+</pre></div>
+  </div>
+  <p><b>Problem:</b> {{…}}</p>
+  <p><b>Solution:</b> {{…}}</p>
+  <ul class="list-disc pl-6 text-sm"><li>{{…}}</li><li>{{verify first: which log line}}</li></ul>
+  <p class="text-xs text-slate-500">UX: {{…}} · DX: {{…}} · AX: {{…}}</p>
+</article>
+
+<!-- Example card 5: already-explicit machine; after = assessment box. -->
+<article id="c5" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">5. {{Module}}: {{what is implicit}}</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">{{dependency category}}</span>
+    <span class="rounded-full bg-emerald-50 text-emerald-700 text-xs px-2 py-0.5">no bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>{{path:lines}}</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before: phase spread over locals</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> Probing
+  Probing --> Polling: acquired
+  Polling --> Processing: ok
+  Processing --> Polling: batch done
+  Processing --> Stopping: lost / signal
+  Stopping --> [*]: exit reason
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After: same states, {{small tidy}}</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">{{the one change}}</div>
+        <div class="border border-slate-300 p-2">{{what stays unchanged}}</div>
+        <div class="border border-slate-400 bg-slate-50 p-2 normal-case">{{why no enum: e.g. the events already form the explicit, tested state log}}</div>
+      </div></div>
+  </div>
+  <p><b>Problem:</b> {{…}}</p>
+  <p><b>Solution:</b> {{…}}</p>
+  <ul class="list-disc pl-6 text-sm"><li>{{…}}</li><li>{{tests unchanged}}</li></ul>
+</article>
+
+<details class="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600"><summary class="cursor-pointer font-serif text-lg text-slate-900">Checked and not state machines</summary>
+  <ul class="mt-3 list-disc pl-6 space-y-1">
+    <li>Loop or block locals: {{…}}</li>
+    <li>One-time initialisers with a throw guard: {{…}}</li>
+    <li>Explicit result types and already-explicit machines: {{…}}</li>
+    <li>Promise / protocol status fields and stateless handlers: {{…}}</li>
+    <li>{{small non-state-machine bugs found on the way, with evidence mark}}</li>
+  </ul>
+</details>
+
+</section>
+
+<section id="top-recommendation" class="rounded-xl deep p-8 space-y-3">
+  <p class="text-xs uppercase tracking-wider opacity-70">Top recommendation</p>
+  <h2 class="font-serif text-3xl"><a href="#c1" class="underline">1. {{Change name}}</a></h2>
+  <p>{{Why first, in one or two sentences. Which candidate is next.}}</p>
+</section>
+
+</main>
+</body>
+</html>

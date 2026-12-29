@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Implicit state machines: acme-metrics</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+</script>
+<style>
+  .seam { border-style: dashed; }
+  .deep { background: linear-gradient(135deg, #0f172a, #1e293b); color: #f8fafc; }
+  .leak { color: #dc2626; }
+  pre.mermaid { background: transparent; }
+  .diagram { min-height: 260px; }
+</style>
+</head>
+<body class="bg-stone-50 text-slate-900 font-sans">
+<main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+
+<header class="space-y-4">
+  <p class="text-xs uppercase tracking-wider text-slate-500">acme-metrics · feature/queue-workers · 2026-11-11</p>
+  <h1 class="font-serif text-4xl">Implicit state machines</h1>
+  <p class="text-slate-600">Lifecycle encoded as loose flags, return values or free-text columns, where the states and legal transitions live in the reader's head instead of in one module.</p>
+  <div class="flex flex-wrap gap-4 text-xs uppercase tracking-wider text-slate-500">
+    <span class="flex items-center gap-2"><span class="inline-block w-4 h-4 border border-slate-400 bg-white"></span>module / state</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-slate-500"></span>seam</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-4 h-4 bg-red-100 border border-red-500"></span>illegal / lost state</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-4 h-4 deep"></span>deep module</span>
+  </div>
+  <div class="grid grid-cols-5 gap-3 text-center">
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif">11</div><div class="text-xs uppercase tracking-wider text-slate-500">state machines</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif text-red-600">2</div><div class="text-xs uppercase tracking-wider text-slate-500">confirmed prod bugs</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif text-emerald-700">2</div><div class="text-xs uppercase tracking-wider text-slate-500">strong</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif text-amber-700">2</div><div class="text-xs uppercase tracking-wider text-slate-500">worth exploring</div></div>
+    <div class="rounded-lg border bg-white p-3"><div class="text-2xl font-serif">7</div><div class="text-xs uppercase tracking-wider text-slate-500">speculative</div></div>
+  </div>
+  <p class="text-xs text-slate-500">Scope: all <code>packages/*</code> source except generated Prisma client, tests, <code>.d.ts</code>, <code>legacy/productInfo.js</code> and <code>reports/src/queries</code>. Sources: a read-only scout (9 machines outside worker_service) plus my own read of worker_service (2 more). Evidence: ✔ = I read the lines myself; ◌ = scout finding, not re-checked. Nothing was run. No GLOSSARY.md or docs/adr/ exists, so no ADR conflicts.</p>
+</header>
+
+<section id="candidates" class="space-y-10">
+
+<!-- 1 -->
+<article id="c1" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">1. Split "fetched" from "stored" in Account change detection</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2 py-0.5">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">mock (API, S3)</span>
+    <span class="rounded-full bg-red-100 text-red-700 text-xs px-2 py-0.5">prod bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/accounts/src/pull-account.ts:36-91</li><li>packages/accounts/src/index.ts:41-91</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: three outcomes, one value</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> Fetched: api.getAccount
+  Fetched --> Unchanged: hash equal
+  Fetched --> Snapshotted: PutObject (S3)
+  Snapshotted --> Stored: processAccount OK
+  Snapshotted --> Lost: DB write throws
+  [*] --> Lost: API / S3 error caught
+  Unchanged --> [*]: return false
+  Lost --> [*]: return false or retry sees equal hash
+  classDef bad fill:#fee2e2,stroke:#dc2626
+  class Lost bad
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After: snapshot is written last</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> Fetched
+  Fetched --> Unchanged: hash equal
+  Fetched --> Stored: processAccount OK
+  Stored --> Snapshotted: PutObject (S3)
+  Fetched --> Failed: API / validation / DB error
+  Failed --> [*]: throw → SQS retry → DLQ
+  Unchanged --> [*]
+  Snapshotted --> [*]
+</pre></div>
+  </div>
+  <p><b>Problem:</b> the S3 snapshot is written before the DB write, and an API error returns <code>false</code> like "unchanged", so a failed account is skipped on every retry and its DB rows stay stale with no error.</p>
+  <p><b>Solution:</b> <code>checkAccount</code> returns <code>{kind: "unchanged"} | {kind: "changed", details, commit()}</code>, throws on fetch errors, and the handler calls <code>commit()</code> (the S3 write) only after <code>processAccount</code> succeeds.</p>
+  <ul class="list-disc pl-6 text-sm">
+    <li>locality: change detection owns the snapshot</li>
+    <li>retries actually re-process</li>
+    <li>failures reach the DLQ</li>
+    <li>tests: one interface, mock S3 + API</li>
+  </ul>
+  <p class="text-xs text-slate-500">UX: report data no longer silently stale · DX: one return type to read · AX: <code>kind</code> is greppable, no "false means two things"</p>
+</article>
+
+<!-- 2 -->
+<article id="c2" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">2. Give the Telemetry run one phase</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2 py-0.5">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">in-process</span>
+    <span class="rounded-full bg-red-100 text-red-700 text-xs px-2 py-0.5">prod bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/utils/src/telemetry.ts:174-357</li><li>packages/importer/src/profileToDb/parse-bucket-files.ts:42,62</li><li>reports that do <code>dispatcher("end"); await telemetry.stop()</code></li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: three fields, no guard</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">run_uid: string = ""</div>
+        <div class="border border-slate-300 p-2">progressInt?: Timeout</div>
+        <div class="border border-slate-300 p-2">hasEnded: boolean</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">start twice → 2 START rows, run_uid switches, 1st interval orphaned</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">end then stop() → stop sees hasEnded, returns before END is written</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">events before start → rows with run_id ""</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> idle
+  idle --> running: start(run_uid)
+  running --> running: start (ignored + logged)
+  running --> ending: end / stop
+  ending --> ended: END row written
+  ended --> ended: stop() awaits same promise
+</pre></div>
+  </div>
+  <p><b>Problem:</b> <code>parse-bucket-files</code> dispatches <code>start</code> twice with different ids, and <code>stop()</code> after <code>end</code> does not wait for the END write, so <code>service_run</code> rows split across two run ids and END rows can be lost at exit [INFERENCE: race].</p>
+  <p><b>Solution:</b> one <code>phase</code> field (<code>idle | running | ended</code>) plus the stored END promise; <code>start</code> only from idle, <code>stop()</code> returns the same END promise every time.</p>
+  <ul class="list-disc pl-6 text-sm">
+    <li>one START and END per run</li>
+    <li>END flushed before process.exit</li>
+    <li>leverage: every worker and report fixed</li>
+    <li>tests: drive events, assert writer calls</li>
+  </ul>
+  <p class="text-xs text-slate-500">UX: load dashboards show whole runs · DX: three fields become one · AX: legal transitions are in the type</p>
+</article>
+
+<!-- 3 -->
+<article id="c3" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">3. Make <code>complete</code> terminal in one place for adoption runs</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 text-xs px-2 py-0.5">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable (MySQL)</span>
+    <span class="rounded-full bg-amber-50 text-amber-700 text-xs px-2 py-0.5">risk ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/feature-adoption/src/persist.ts:27-90</li><li>packages/feature-adoption/src/handler.ts:79-108, 183-194</li><li>packages/feature-adoption/src/run-status.ts</li><li>packages/prisma/prisma/models/reports.prisma:526 (status VarChar(20))</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: rule copied in 3 writers</p>
+<pre class="mermaid">
+flowchart TB
+  H[handler: skip if complete] --> P[persist tx]
+  P -->|existing complete| U[final update: status = new]
+  P -->|else| R[running → rows → final update]
+  M[markRunFailed: read, then upsert, no tx] --> DB[(status VarChar)]
+  U --> DB
+  R --> DB
+  classDef bad stroke:#dc2626,stroke-width:2px,fill:#fee2e2
+  class U,M bad
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After: one run-status module</p>
+      <div class="deep rounded-lg p-4 space-y-2">
+        <p class="text-xs uppercase tracking-wider">run status module</p>
+        <p class="text-sm">RunStatus = running | complete | failed</p>
+        <div class="grid grid-cols-2 gap-2 text-xs opacity-70">
+          <div class="border border-slate-500 p-2">evaluate(result)</div>
+          <div class="border border-slate-500 p-2">write: WHERE status ≠ complete</div>
+        </div>
+      </div>
+      <p class="text-xs text-slate-500 mt-3">persist and markRunFailed call it; dashboard SQL still reads <code>status = 'complete'</code></p></div>
+  </div>
+  <p><b>Problem:</b> persist skips the row rewrite for a <code>complete</code> run but still runs the final update, and <code>markRunFailed</code> checks then writes outside a transaction, so two deliveries of one run_id can downgrade <code>complete</code> to <code>failed</code>.</p>
+  <p><b>Solution:</b> one <code>RunStatus</code> union and one guarded write (<code>updateMany where status ≠ 'complete'</code>) used by both writers.</p>
+  <ul class="list-disc pl-6 text-sm">
+    <li>locality: terminal rule in one module</li>
+    <li>dashboard never loses a complete run</li>
+    <li>delete <code>persist.test</code> no-rollback assertion</li>
+  </ul>
+  <p class="text-xs text-slate-500">UX: adoption dashboard stays stable · DX: no string literals across files · AX: one place says "complete is final"</p>
+</article>
+
+<!-- 4 -->
+<article id="c4" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">4. One open → closing → closed lifecycle for the metrics-cli DB</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 text-xs px-2 py-0.5">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable (sqlite)</span>
+    <span class="rounded-full bg-amber-50 text-amber-700 text-xs px-2 py-0.5">likely bug ✔ code · ◌ effect</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/metrics-cli/src/lib/db.ts:20-71</li><li>packages/metrics-cli/src/index.ts:270-271</li><li>packages/metrics-cli/src/lib/utils.ts:296-371 (startSent)</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: two closers, one flag set late</p>
+<pre class="mermaid">
+sequenceDiagram
+  participant R as reportHandler
+  participant DB as sqlite db
+  participant H as beforeExit / SIG* closeDB
+  R->>DB: close()
+  Note over R,DB: db still points at closed handle
+  H->>H: hasRun false (set only inside cb)
+  H->>DB: close() again → throws?
+  H->>H: 2nd signal before cb → duplicate telemetry
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> open
+  open --> closing: closeDB(reason) once
+  closing --> closed: telemetry sent, db.close()
+  closing --> closing: later signals ignored
+  closed --> closed: closeDB no-op
+</pre></div>
+  </div>
+  <p><b>Problem:</b> <code>reportHandler</code> and the exit/signal hooks both close the DB, and <code>hasRun</code> is set only after the async telemetry callback, so a second close or a second signal re-enters.</p>
+  <p><b>Solution:</b> one <code>dbPhase</code> variable set synchronously on entry; every close goes through <code>closeDB</code>.</p>
+  <ul class="list-disc pl-6 text-sm">
+    <li>closing is idempotent</li>
+    <li>base pulls exit 0 after success ◌</li>
+    <li>verify first: logs for "database is not open"</li>
+  </ul>
+  <p class="text-xs text-slate-500">UX: no false failure exits · DX: one close path · AX: no flag that means "callback ran"</p>
+</article>
+
+<!-- 5 -->
+<article id="c5" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">5. Fold <code>releaseImmediately</code> into Task protection's desired state</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">ports & adapters (ECS agent)</span>
+    <span class="rounded-full bg-emerald-50 text-emerald-700 text-xs px-2 py-0.5">no bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/worker_service/src/protectionManager.ts:42-48, 71-109, 136-148</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before</p>
+      <div class="grid grid-cols-2 gap-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">desiredState: protected | unprotected</div>
+        <div class="border border-slate-300 p-2">releaseImmediately: boolean</div>
+        <div class="col-span-2 border border-amber-400 bg-amber-50 p-2">protected + releaseImmediately=true: meaningless, kept out only by acquire() resetting it</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+      <div class="border border-slate-400 p-3 text-xs uppercase tracking-wider">desire: protected | release-deferred | release-now</div>
+      <p class="text-xs text-slate-500 mt-3">currentState (protected | unprotected | unknown) and the single-flight reconciler are already explicit and stay.</p></div>
+  </div>
+  <p><b>Problem:</b> one illegal combination is representable, but no code path reaches it.</p>
+  <p><b>Solution:</b> a 3-value desire union; <code>step()</code> reads one field.</p>
+  <ul class="list-disc pl-6 text-sm"><li>interface unchanged; tests survive</li><li>low payoff on a well-tested module</li></ul>
+</article>
+
+<!-- 6 -->
+<article id="c6" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">6. SQS worker loop: exit reason and liveness flags</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable (localstack)</span>
+    <span class="rounded-full bg-emerald-50 text-emerald-700 text-xs px-2 py-0.5">no bug ✔</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/worker_service/src/handler.ts:59-66, 176-288</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before: loop phase spread over locals</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> Probing
+  Probing --> Polling: acquired
+  Polling --> Idle: empty receive (idle=true)
+  Idle --> Polling
+  Polling --> Processing: protect() ok
+  Processing --> Polling: batch done
+  Processing --> Stopping: protectionLost / signal
+  Probing --> Stopping
+  Stopping --> [*]: exitReason (set in 3 places)
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After: same states, one reset</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">batch: try { callbackRunning = true; cb() } finally { callbackRunning = false }</div>
+        <div class="border border-slate-300 p-2">exitReason, idle, protectionLost: unchanged</div>
+        <div class="border border-slate-400 bg-slate-50 p-2 normal-case">The <code>tp.*</code>, <code>worker.*</code>, <code>msg.*</code> events already form the explicit, tested state log. <code>sendBatchWithRetry</code>, <code>acquireWithBudget</code> and <code>LeaseKeeper</code> never reject, so <code>exitReason</code> cannot report the wrong value today.</div>
+      </div></div>
+  </div>
+  <p><b>Problem:</b> the loop phase lives in locals, and <code>callbackRunning = false</code> is repeated in 3 places.</p>
+  <p><b>Solution:</b> make only the <code>finally</code> change. A phase enum would add interface without leverage.</p>
+  <ul class="list-disc pl-6 text-sm"><li>liveness reset in one place</li><li>integration suite unchanged</li></ul>
+</article>
+
+<!-- 7 -->
+<article id="c7" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">7. worker_threads Pool: record the dead-worker state, or delete the Pool</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">in-process</span>
+    <span class="rounded-full bg-amber-50 text-amber-700 text-xs px-2 py-0.5">local-dev hang ◌</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/importer/src/profileToDb/localDev/worker_threads/main.ts:15-110</li><li>localDev/parse-bucket-files-parallel.ts, parse-api-files-parallel.ts</li><li>worker_threads/bucket-profile.ts, api-profile.ts</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: per-slot state in 2 arrays</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> idle
+  idle --> busy: task posted
+  busy --> idle: any message
+  busy --> dead: error / exit
+  dead --> busy: next queued task (never settles)
+  classDef bad fill:#fee2e2,stroke:#dc2626
+  class dead bad
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After (if kept)</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> idle
+  idle --> busy: task posted
+  busy --> idle: result for this task
+  busy --> dead: error / exit → task rejected
+  dead --> idle: replace worker
+</pre></div>
+  </div>
+  <p><b>Problem:</b> the Pool reuses a dead worker, and any message settles a task, so the parallel drivers can hang or mix up results.</p>
+  <p><b>Solution:</b> apply the deletion test first. If nobody runs the parallel drivers, delete the Pool. If they are used, give each slot one state field and reject the task when its worker dies.</p>
+  <ul class="list-disc pl-6 text-sm"><li>no hung local runs</li><li>or: delete an unused module</li></ul>
+</article>
+
+<!-- 8 -->
+<article id="c8" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">8. metrics-cli resume state: name it, or delete the resume path</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable (sqlite)</span>
+    <span class="rounded-full bg-slate-100 text-slate-600 text-xs px-2 py-0.5">inactive ◌</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/metrics-cli/src/lib/db.ts:110-114, 186-190, 216-243</li><li>lib/tables/account_profile.ts:22-28 · src/index.ts:200-260 · lib/runner.ts:47-90</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before: 4 states, 2 numbers</p>
+      <div class="grid grid-cols-2 gap-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">pending = state 0</div>
+        <div class="border border-slate-300 p-2">done = state 1</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">errored = 0 + row in error table</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">skipped (no data) = 0</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-400 p-2">option A: delete resume code (every caller passes dropDB: true)</div>
+        <div class="border border-slate-400 p-2">option B: state = pending | done | errored | skipped</div>
+      </div></div>
+  </div>
+  <p><b>Problem:</b> errored and skipped profiles look "unfinished", but all four importer base pulls pass <code>dropDB: true</code>, so this code never runs.</p>
+  <p><b>Solution:</b> delete the resume path (deletion test: the complexity goes away, it does not move).</p>
+  <ul class="list-disc pl-6 text-sm"><li>interface shrinks: no resume options</li><li>no magic numbers</li></ul>
+</article>
+
+<!-- 9 -->
+<article id="c9" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">9. Type the feature probe status columns</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">in-process</span>
+    <span class="rounded-full bg-emerald-50 text-emerald-700 text-xs px-2 py-0.5">consistent today ◌</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/feature-adoption/src/collector-core.ts:36-52, 209-222, 342-360, 410-432</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">profile_status: string (cast <code class="normal-case">as FeatureProbeStatus</code>)</div>
+        <div class="border border-slate-300 p-2">profile_scan_status: string</div>
+        <div class="border border-amber-400 bg-amber-50 p-2">feature_enabled ≠ null only when live: kept by one writer</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-400 p-2">profile_status: FeatureProbeStatus</div>
+        <div class="border border-slate-400 p-2">profile_scan_status: "complete" | "not_scanned" | "failed" | "inactive"</div>
+      </div></div>
+  </div>
+  <p><b>Problem:</b> the row types widen existing unions to <code>string</code>, so the cast hides any new writer's mistake.</p>
+  <p><b>Solution:</b> use the existing unions on the row types and remove the cast.</p>
+  <ul class="list-disc pl-6 text-sm"><li>compiler guards the dashboard values</li></ul>
+</article>
+
+<!-- 10 -->
+<article id="c10" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">10. Logger singleton: unset / set / closed</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">in-process</span>
+    <span class="rounded-full bg-slate-100 text-slate-600 text-xs px-2 py-0.5">risk ◌</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/utils/src/logger.ts:14, 27-49, 51-75</li><li>importer/src/profileToDb/localDev/local_run.ts:300, 341, 375</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> unset
+  unset --> set: createLogger(type, stream)
+  set --> set: createLogger(other args) ignored
+  set --> closed: closer()
+  closed --> closed: createLogger returns closed logger
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> unset
+  unset --> set: createLogger
+  set --> unset: closer() resets
+</pre></div>
+  </div>
+  <p><b>Problem:</b> later <code>createLogger</code> calls ignore their arguments; only <code>local_run.ts</code> calls it more than once.</p>
+  <p><b>Solution:</b> leave it, or reset to null in <code>closer</code>. Production calls it once.</p>
+  <ul class="list-disc pl-6 text-sm"><li>local runs log to the right stream</li></ul>
+</article>
+
+<!-- 11 -->
+<article id="c11" class="rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">11. Prisma <code>disconnect()</code> records a state nothing reads</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2 py-0.5">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2 py-0.5">local-substitutable (MySQL)</span>
+    <span class="rounded-full bg-slate-100 text-slate-600 text-xs px-2 py-0.5">dead code ◌</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>packages/prisma/src/client.ts:14-21</li><li>packages/prisma/src/prismaClientBuilder.ts:21, 239-244</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-red-600 mb-2">Before</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-300 p-2">let prismaInstance (real singleton)</div>
+        <div class="border border-red-500 bg-red-50 p-2 leak">getPrismaClient.prismaClient = null (@ts-expect-error; never read)</div>
+        <div class="border border-slate-300 p-2 normal-case">next getPrismaClient() returns the same client; Prisma reconnects lazily</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram"><p class="text-xs uppercase tracking-wider text-emerald-700 mb-2">After</p>
+      <div class="space-y-2 text-xs uppercase tracking-wider">
+        <div class="border border-slate-400 p-2">delete the dead assignment and its @ts-expect-error</div>
+        <div class="border border-slate-400 p-2 normal-case">behaviour unchanged (adoption <code>resetDatabasePool</code> keeps working)</div>
+      </div></div>
+  </div>
+  <p><b>Problem:</b> the code looks like it resets the client, but it does not.</p>
+  <p><b>Solution:</b> delete the line, so the code does not claim a reset that never happens.</p>
+  <ul class="list-disc pl-6 text-sm"><li>delete 2 lines</li><li>no false "disconnected" state</li></ul>
+</article>
+
+<details class="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600"><summary class="cursor-pointer font-serif text-lg text-slate-900">Checked and not state machines</summary>
+  <ul class="mt-3 list-disc pl-6 space-y-1">
+    <li>Loop or block locals: <code>run-status.ts</code> <code>failed</code>, <code>feature-probe.ts</code> <code>profileRequest</code>, <code>db.ts</code> <code>_failed</code>, zod-utils locals, migration-script <code>isFirst</code>.</li>
+    <li>One-time initialisers with a throw guard: <code>userOptions</code>, <code>EnvFile</code>, <code>VendorAPI</code> exports. <code>startSent</code> is a gate and is part of #4.</li>
+    <li>Explicit result types: <code>Classification</code>, enforcement-store, report-planner <code>ProfilePlan</code>, <code>AcquireOutcome</code>. <code>LeaseKeeper</code> (map + single-flight promise) is already explicit.</li>
+    <li><code>allSettled</code> status fields, the worker_threads message format, and stateless handlers (reports, api-metrics, database-retry).</li>
+    <li>Pass/fail counters in <code>bucket-profile.ts</code> / <code>api-profile.ts</code> are not a machine, but they have two small bugs ◌: a filtered error counts the profile nowhere, and <code>`…` + "message" in e ? …</code> has wrong precedence. Fix them with #7.</li>
+  </ul>
+</details>
+
+</section>
+
+<section id="top-recommendation" class="rounded-xl deep p-8 space-y-3">
+  <p class="text-xs uppercase tracking-wider opacity-70">Top recommendation</p>
+  <h2 class="font-serif text-3xl"><a href="#c1" class="underline">1. Split "fetched" from "stored" in Account change detection</a></h2>
+  <p>It is the only candidate that silently loses production data on every retry, the fix is a small reorder plus one return union in two files, and it lets the existing SQS retry and DLQ do their job. Telemetry (#2) is next: same shape, wider leverage.</p>
+</section>
+
+</main>
+</body>
+</html>

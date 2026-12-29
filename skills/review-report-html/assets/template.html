@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{--bg:#fff;--fg:#1d2330;--mut:#5d6675;--bd:#dde2ea;--sf:#f5f7fa;--crit:#c62828;--high:#c25e00;--med:#a07800;--low:#6b7280;--info:#2f6fb3;--ok:#2e7d32}
+@media(prefers-color-scheme:dark){:root{--bg:#14171c;--fg:#e4e7ec;--mut:#9aa3b2;--bd:#2b313b;--sf:#1b1f26;--crit:#ef5350;--high:#ffa64d;--med:#e0c040;--low:#9aa3b2;--info:#64b5f6;--ok:#81c784}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:1100px;margin:0 auto;padding:24px}
+h1{margin:.2em 0}
+h2{margin-top:2em;border-bottom:1px solid var(--bd);padding-bottom:.3em}
+h3{margin:1.4em 0 .4em}
+a{color:var(--info)}
+code{font:.86em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--sf);padding:0 .25em;border-radius:3px;word-break:break-word}
+pre{background:var(--sf);border:1px solid var(--bd);border-radius:6px;padding:10px;overflow:auto;white-space:pre-wrap;font:.84em/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+pre code{background:none;padding:0;font-size:1em}
+table{border-collapse:collapse;width:100%;font-size:.93em;margin:.6em 0}
+th,td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--sf)}
+td ul{margin:0;padding-left:1.1em}
+td p,dd p{margin:0 0 .4em}td p:last-child,dd p:last-child{margin:0}
+.lede,.meta,.val{color:var(--mut)}
+.meta,.val{font-size:.9em}
+.verdict{border-left:4px solid var(--info);background:var(--sf);padding:12px 16px;border-radius:6px;margin:12px 0}
+.verdict.fail{border-left-color:var(--crit)}.verdict.warn{border-left-color:var(--high)}.verdict.pass{border-left-color:var(--ok)}
+.verdict p{margin:.3em 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:16px 0}
+.stat{background:var(--sf);border:1px solid var(--bd);border-top:3px solid var(--bd);border-radius:8px;padding:10px}
+.stat b{font-size:1.6em;display:block}
+.stat.crit{border-top-color:var(--crit)}.stat.high{border-top-color:var(--high)}.stat.med{border-top-color:var(--med)}.stat.low{border-top-color:var(--low)}.stat.info{border-top-color:var(--info)}.stat.ok{border-top-color:var(--ok)}
+nav.toc ul{columns:2;margin:.4em 0}
+.filters{position:sticky;top:0;background:var(--bg);padding:10px 0;border-bottom:1px solid var(--bd);z-index:2;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.filters select,.filters input,.filters button,.prompt button{background:var(--sf);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:5px 8px;font:inherit;font-size:.9em}
+.card{border:1px solid var(--bd);border-left:5px solid var(--info);border-radius:8px;margin:8px 0;background:var(--bg)}
+.card.crit{border-left-color:var(--crit)}.card.high{border-left-color:var(--high)}.card.med{border-left-color:var(--med)}.card.low{border-left-color:var(--low)}
+.card>summary{cursor:pointer;padding:10px 12px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.card[open]>summary{border-bottom:1px solid var(--bd);background:var(--sf)}
+.num{color:var(--mut);min-width:2em}
+.sev{font-weight:700;font-size:.72em;text-transform:uppercase;padding:.1em .5em;border-radius:4px;color:#fff;background:var(--info);white-space:nowrap}
+.sev.crit{background:var(--crit)}.sev.high{background:var(--high)}.sev.med{background:var(--med)}.sev.low{background:var(--low)}
+.t{flex:1 1 400px;font-weight:500}
+.tag{font-size:.75em;border-radius:10px;padding:1px 8px;border:1px solid var(--bd);color:var(--mut);white-space:nowrap}
+.st-new{color:var(--ok);border-color:var(--ok)}.st-partial{color:var(--high);border-color:var(--high)}.st-tracked{color:var(--mut)}
+.body{padding:4px 16px 14px}
+.body h4{margin:.9em 0 .2em}
+.gap{background:var(--sf);padding:8px;border-radius:6px}
+.prompt summary{cursor:pointer;margin-top:.8em}
+.hidden{display:none}
+footer{margin-top:3em;color:var(--mut);font-size:.9em}
+@media print{.filters,.prompt{display:none}.card{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+{{BODY}}
+</main>
+<script>
+// Filters for every findings section. Each section has its own controls.
+document.querySelectorAll('[data-findings]').forEach(sec => {
+  const q = s => sec.querySelector(s), cards = [...sec.querySelectorAll('.card')];
+  const run = () => {
+    const sev = q('.f-sev')?.value || '', st = q('.f-st')?.value || '', tag = q('.f-tag')?.value || '';
+    const text = (q('.f-q')?.value || '').toLowerCase();
+    let n = 0;
+    for (const c of cards) {
+      const ok = (!sev || c.dataset.sev === sev)
+        && (!st || (st === 'untracked' ? c.dataset.st !== 'tracked' : c.dataset.st === st))
+        && (!tag || c.dataset.tags.split('|').includes(tag))
+        && (!text || c.textContent.toLowerCase().includes(text));
+      c.classList.toggle('hidden', !ok);
+      if (ok) n++;
+    }
+    q('.f-cnt').textContent = n + ' of ' + cards.length + ' shown';
+  };
+  sec.querySelectorAll('select').forEach(e => e.addEventListener('change', run));
+  q('.f-q')?.addEventListener('input', run);
+  q('.f-open').addEventListener('click', () => cards.forEach(c => { if (!c.classList.contains('hidden')) c.open = true; }));
+  q('.f-close').addEventListener('click', () => cards.forEach(c => { c.open = false; }));
+  run();
+});
+document.querySelectorAll('.prompt button').forEach(b => b.addEventListener('click', () => {
+  navigator.clipboard.writeText(b.previousElementSibling.textContent).then(() => {
+    b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+  });
+}));
+</script>
+</body>
+</html>
